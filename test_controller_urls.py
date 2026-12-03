@@ -640,18 +640,17 @@ class WorkbookTests(unittest.TestCase):
             names, sheets, extras = read_xlsx(tmp / "out.xlsx")
             self.assertEqual(names, ["Endpoints", "Broken paths"])
             self.assertEqual(extras["Endpoints"]["header"],
-                             ["Project Name / Repo name", "File", "Class", "Function", "HTTP method", "URL",
+                             ["Project Name / Repo name", "Class", "Function", "HTTP method", "URL",
                               "Request body", "Response"])
             self.assertEqual(extras["Broken paths"]["header"], cu.BROKEN_COLUMNS)
             self.assertEqual(len(sheets["Endpoints"]), len(analysis.endpoints))
             self.assertEqual(len(sheets["Broken paths"]), len(analysis.broken))
             create = next(r for r in sheets["Endpoints"] if r["Function"] == "create")
-            self.assertEqual(create, {"Project Name / Repo name": "PAY/api", "File": "UserController.java",
+            self.assertEqual(create, {"Project Name / Repo name": "PAY/api",
                                       "Class": "UserController", "Function": "create", "HTTP method": "POST",
                                       "URL": "/api/v1/users", "Request body": "CreateUserRequest",
                                       "Response": "ResponseEntity<UserResponse>"})
-            self.assertTrue(all("/" not in r["File"] for r in sheets["Endpoints"]), "file name only, no folders")
-            self.assertFalse(any(r["File"] == "HealthController.java" for r in sheets["Endpoints"]),
+            self.assertFalse(any(r["Class"] == "HealthController" for r in sheets["Endpoints"]),
                              "a controller without URL mappings gets no row")
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
@@ -796,6 +795,18 @@ class FakeBitbucket:
         run("git", "clone", "-q", "--bare", str(src), str(bare))
         shutil.rmtree(src, ignore_errors=True)
 
+    def add_commit(self, name, files):
+        src = Path(tempfile.mkdtemp(prefix="cu-push"))
+        run = lambda *c: subprocess.run(c, cwd=src, check=True, capture_output=True)  # noqa: E731
+        run("git", "clone", "-q", str(self.repos_root / f"{name}.git"), ".")
+        run("git", "config", "user.email", "t@t")
+        run("git", "config", "user.name", "t")
+        write_sample(src, files)
+        run("git", "add", "-A")
+        run("git", "commit", "-q", "-m", "more")
+        run("git", "push", "-q", "origin", "HEAD")
+        shutil.rmtree(src, ignore_errors=True)
+
     def add_empty_repo(self, name):
         bare = self.repos_root / f"{name}.git"
         bare.parent.mkdir(parents=True, exist_ok=True)
@@ -816,7 +827,8 @@ class EndToEndTests(unittest.TestCase):
         cls.bb.add_repo("proj2/solo", files=SAMPLE)
         cls.bb.lists["PROJ1"] = ["alpha", "beta", "empty", "docs", "slow"]
         cls.saved = {k: getattr(cu, k) for k in ("BITBUCKET_URL", "BITBUCKET_TOKEN", "BASE_DIR", "PROJECT_REPOS",
-                                                   "OUTPUT_FILE", "FETCH_TIMEOUT", "BRANCH")}
+                                                   "OUTPUT_FILE", "FETCH_TIMEOUT", "BRANCH",
+                                                   "DELETE_WORK_FOLDER")}
 
     @classmethod
     def tearDownClass(cls):
@@ -829,7 +841,7 @@ class EndToEndTests(unittest.TestCase):
         cu.BITBUCKET_URL = f"http://127.0.0.1:{self.bb.port}/"
         cu.BASE_DIR = str(self.tmp / "work")
         cu.OUTPUT_FILE = str(self.tmp / "out" / "api_endpoints.xlsx")
-        cu.FETCH_TIMEOUT, cu.BRANCH = 3, "master"
+        cu.FETCH_TIMEOUT, cu.BRANCH, cu.DELETE_WORK_FOLDER = 3, "master", True
         for k, v in settings.items():
             setattr(cu, k, v)
 
@@ -849,6 +861,8 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("no token for project PROJ2", self.run_main()[1])
         self.configure(BITBUCKET_TOKEN=TOKEN1, PROJECT_REPOS=["PROJ1", "../etc"])
         self.assertIn("is not", self.run_main()[1])
+        self.configure(BITBUCKET_TOKEN=TOKEN1, PROJECT_REPOS=["PROJ1"], DELETE_WORK_FOLDER="no")
+        self.assertIn("DELETE_WORK_FOLDER must be True or False", self.run_main()[1])
         self.configure(BITBUCKET_TOKEN=TOKEN1, PROJECT_REPOS=["PROJ1"], OUTPUT_FILE="report.csv")
         self.assertIn("must end with .xlsx", self.run_main()[1])
 
@@ -902,12 +916,47 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual(len(by_repo["PROJ1/alpha"]), 23)
         self.assertEqual(len(by_repo["PROJ2/solo"]), 23)
         transfer = next(r for r in by_repo["PROJ1/alpha"] if r["Function"] == "transfer")
-        self.assertEqual(transfer, {"Project Name / Repo name": "PROJ1/alpha", "File": "AccountController.java",
+        self.assertEqual(transfer, {"Project Name / Repo name": "PROJ1/alpha",
                                     "Class": "AccountController", "Function": "transfer", "HTTP method": "POST",
                                     "URL": "/accounts/{accountId}/transfers", "Request body": "TransferRequest",
                                     "Response": "Mono<TransferResponse>"})
         broken = [r for r in sheets["Broken paths"] if (r["Project"], r["Repo"]) == ("PROJ1", "alpha")]
         self.assertEqual(len(broken), 9)
+
+    def test_keep_and_reuse_work_folder(self):
+        self.bb.add_repo("proj1/kept", files=SAMPLE)
+        folder = self.tmp / "work" / "_work" / "PROJ1_kept"
+        self.configure(BITBUCKET_TOKEN=TOKEN1, PROJECT_REPOS=["PROJ1/kept"], DELETE_WORK_FOLDER=False,
+                       OUTPUT_FILE=str(self.tmp / "out" / "kept.xlsx"))
+
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+        self.assertTrue((folder / cu.MARKER_FILE).is_file(), "folder kept")
+        self.assertTrue((folder / "repo" / ".git").is_dir(), ".git kept so the folder can be reused")
+        self.assertTrue((folder / "repo" / "src/main/java/com/acme/api/UserController.java").is_file())
+        self.assertNotIn("using the folder kept", out)
+        (folder / "repo" / "stray.txt").write_text("left behind")  # removed when the folder is reused
+
+        # A new commit on the server; the second run reuses the folder and sees it
+        self.bb.add_commit("proj1/kept", {"src/main/java/com/acme/api/PingController.java":
+                                          '@RestController\nclass PingController {\n'
+                                          '  @GetMapping("/ping") String ping() { return "ok"; }\n}\n'})
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+        self.assertIn("using the folder kept by an earlier run", out)
+        self.assertFalse((folder / "repo" / "stray.txt").exists())
+        _, sheets, _ = read_xlsx(Path(cu.OUTPUT_FILE))
+        urls = {r["URL"] for r in sheets["Endpoints"]}
+        self.assertIn("/ping", urls)
+        self.assertEqual(len(sheets["Endpoints"]), 24)
+
+        # Back to DELETE_WORK_FOLDER = True: the kept folder is cleaned up
+        self.configure(BITBUCKET_TOKEN=TOKEN1, PROJECT_REPOS=["PROJ1/kept"],
+                       OUTPUT_FILE=str(self.tmp / "out" / "kept.xlsx"))
+        code, out = self.run_main()
+        self.assertEqual(code, 0, out)
+        self.assertFalse(folder.exists())
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -9,7 +9,7 @@ For each repository, one at a time:
   3. find every .java file whose name ends with CONTROLLER_SUFFIX
   4. list each API URL with its HTTP method, function, request body and response
   5. check the URLs for broken paths
-  6. delete the repository folder
+  6. delete the repository folder (or keep it for the next run: DELETE_WORK_FOLDER = False)
 
 The results go into one Excel workbook (OUTPUT_FILE) with two tabs: Endpoints, Broken paths.
 Skipped and failed repositories are listed in the summary printed at the end of the run.
@@ -50,6 +50,12 @@ OUTPUT_FILE = "api_endpoints.xlsx"
 
 # Seconds allowed for each git command (None = no limit).
 FETCH_TIMEOUT = 600
+
+# What happens to each repository's working folder (BASE_DIR/_work/<PROJECT>_<repo>):
+#   True  = delete it right after the repository is analyzed. Uses the least disk space.
+#   False = keep it and use it again on the next run, so only what changed on BRANCH is
+#           downloaded. Needs disk space for every repository analyzed.
+DELETE_WORK_FOLDER = True
 
 # =============================================================================
 # End of settings
@@ -126,6 +132,7 @@ class Config:
     suffix: str
     output_file: Path
     timeout: Optional[float]
+    delete_work_folder: bool = True
 
     @property
     def work_root(self) -> Path:
@@ -193,8 +200,10 @@ def load_config() -> Config:
     if not output.lower().endswith(".xlsx"):
         raise ConfigError("OUTPUT_FILE must end with .xlsx")
 
+    if not isinstance(DELETE_WORK_FOLDER, bool):
+        raise ConfigError("DELETE_WORK_FOLDER must be True or False")
     cfg = Config(url, tokens, Path(base).resolve(), entries, branch, suffix,
-                 Path(output).resolve(), FETCH_TIMEOUT)
+                 Path(output).resolve(), FETCH_TIMEOUT, DELETE_WORK_FOLDER)
     for entry in entries:
         cfg.token_for(entry.project)  # every project must have a token
     _SECRETS[:] = sorted({tokens} if isinstance(tokens, str) else set(tokens.values()), key=len, reverse=True)
@@ -415,8 +424,16 @@ def create_work_folder(cfg: Config, name: str) -> Path:
         folder = cfg.work_root / f"{name}-{n}"
         n += 1
     folder.mkdir()
-    (folder / MARKER_FILE).write_text("Temporary folder of controller_urls.py. Safe to delete.\n")
+    (folder / MARKER_FILE).write_text("Working folder of controller_urls.py. Safe to delete.\n")
     return folder
+
+
+def open_work_folder(cfg: Config, name: str) -> Tuple[Path, bool]:
+    """(folder, reused). With DELETE_WORK_FOLDER = False, a folder kept by an earlier run is reused."""
+    folder = cfg.work_root / name
+    if not cfg.delete_work_folder and (folder / MARKER_FILE).is_file() and (folder / "repo" / ".git").is_dir():
+        return folder, True
+    return create_work_folder(cfg, name), False
 
 
 def remove_work_folder(folder: Path) -> bool:
@@ -1815,7 +1832,7 @@ _STYLES = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
            '</styleSheet>')
 
 
-ENDPOINT_COLUMNS = ["Project Name / Repo name", "File", "Class", "Function", "HTTP method", "URL",
+ENDPOINT_COLUMNS = ["Project Name / Repo name", "Class", "Function", "HTTP method", "URL",
                     "Request body", "Response"]
 BROKEN_COLUMNS = ["Project", "Repo", "Problem", "Details", "File", "Line", "Class", "Function",
                   "HTTP method", "URL"]
@@ -1826,7 +1843,7 @@ class Report:
     def __init__(self, path: Path):
         self.path = path
         self.book = Workbook()
-        self.endpoints = self.book.add_sheet("Endpoints", ENDPOINT_COLUMNS, [28, 32, 26, 24, 12, 50, 30, 34])
+        self.endpoints = self.book.add_sheet("Endpoints", ENDPOINT_COLUMNS, [28, 26, 24, 12, 50, 30, 34])
         self.broken = self.book.add_sheet("Broken paths", BROKEN_COLUMNS,
                                           [10, 18, 22, 60, 45, 6, 24, 22, 10, 45])
 
@@ -1842,8 +1859,8 @@ class Report:
 
     def add_analysis(self, project: str, repo: str, a: RepoAnalysis) -> None:
         for e in a.endpoints:
-            self.endpoints.append([f"{project}/{repo}", Path(e.file).name, e.class_name, e.function,
-                                   e.http_method, e.url, e.request_body, e.response])
+            self.endpoints.append([f"{project}/{repo}", e.class_name, e.function, e.http_method, e.url,
+                                   e.request_body, e.response])
         for b in a.broken:
             e = b.endpoint
             self.broken.append([project, repo, b.problem, b.details, e.file, e.line, e.class_name, e.function,
@@ -1868,23 +1885,35 @@ def process_repo(cfg: Config, project: str, repo: str, report: Report) -> Tuple[
     """Returns (status, note). Status is SUCCESS, SKIPPED or FAILED."""
     env = git_env(cfg, cfg.token_for(project))
     url = f"{cfg.bitbucket_url}/scm/{project.lower()}/{repo}.git"
-    folder = create_work_folder(cfg, f"{project}_{repo}")
+    folder, reused = open_work_folder(cfg, f"{project}_{repo}")
+    keep = reused  # a kept folder stays usable even if this run fails (for example, no network)
     try:
         work = folder / "repo"
-        work.mkdir()
-        git_checked(["init", "-q"], work, env, cfg.timeout)
-        git_checked(["remote", "add", "origin", url], work, env, cfg.timeout)
+        if reused:
+            log(f"    using the folder kept by an earlier run: {folder}")
+            git_checked(["remote", "set-url", "origin", url], work, env, cfg.timeout)
+        else:
+            work.mkdir()
+            git_checked(["init", "-q"], work, env, cfg.timeout)
+            git_checked(["remote", "add", "origin", url], work, env, cfg.timeout)
         code, out = run_git(["fetch", "--depth", "1", "--no-tags", "origin", "refs/heads/" + cfg.branch],
                             work, env, cfg.timeout)
         if code != 0:
             if "couldn't find remote ref" in out:
+                keep = False
                 note = f"branch {cfg.branch} not found (or the repository is empty)"
                 return "SKIPPED", note
             raise GitError("git fetch failed: " + _last_lines(out))
-        git_checked(["checkout", "-q", "FETCH_HEAD"], work, env, cfg.timeout)
-        _delete_with_retries(work / ".git")  # only the files are needed from here on
+        if reused:  # make the files exactly the latest commit of BRANCH
+            git_checked(["reset", "-q", "--hard", "FETCH_HEAD"], work, env, cfg.timeout)
+            git_checked(["clean", "-q", "-f", "-d", "-x"], work, env, cfg.timeout)
+        else:
+            git_checked(["checkout", "-q", "FETCH_HEAD"], work, env, cfg.timeout)
+        if cfg.delete_work_folder:
+            _delete_with_retries(work / ".git")  # only the files are needed from here on
 
         analysis = analyze_repository(work, cfg.suffix)
+        keep = not cfg.delete_work_folder
         report.add_analysis(project, repo, analysis)
         note = (f"{len(analysis.controllers)} controller files, {len(analysis.endpoints)} URLs, "
                 f"{len(analysis.broken)} broken paths")
@@ -1895,7 +1924,8 @@ def process_repo(cfg: Config, project: str, repo: str, report: Report) -> Tuple[
         note = mask(str(e) if isinstance(e, (GitError, OSError)) else f"analysis error: {type(e).__name__}: {e}")
         return "FAILED", note
     finally:
-        remove_work_folder(folder)
+        if not keep:
+            remove_work_folder(folder)
 
 
 # =============================================================================
@@ -1915,7 +1945,8 @@ def main() -> int:
     results: List[Tuple[str, str, str]] = []
     interrupted = False
     try:
-        clean_work_root(cfg)
+        if cfg.delete_work_folder:
+            clean_work_root(cfg)  # with DELETE_WORK_FOLDER = False, kept folders are reused instead
         repos, project_errors = resolve_repos(cfg)
         for project, error in project_errors:
             results.append((project, "FAILED", error))
