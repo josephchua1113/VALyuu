@@ -575,7 +575,7 @@ class AnalysisTests(unittest.TestCase):
     def test_call_depth_limit(self):
         shallow = cu.analyze_repository(self.root, "Controller", 1)
         self.assertEqual(chain_of(shallow, "UserController.search"), [
-            (1, "UserController.helper", "repo code", "deeper calls not followed (CALL_DEPTH)")])
+            (1, "UserController.helper", "repo code", "deeper calls not followed (call depth limit)")])
 
     def test_broken_paths(self):
         found = sorted((b.problem, b.endpoint.function, b.details) for b in self.analysis.broken)
@@ -633,23 +633,35 @@ class WorkbookTests(unittest.TestCase):
     def test_report_tabs(self):
         tmp = Path(tempfile.mkdtemp(prefix="cu-report"))
         try:
-            analysis = cu.analyze_repository(write_sample(tmp / "repo"), "Controller", 6)
+            analysis = cu.analyze_repository(write_sample(tmp / "repo"), "Controller")
             report = cu.Report(tmp / "out.xlsx")
             report.add_analysis("PAY", "api", analysis)
-            report.add_repo("PAY", "api", "SUCCESS", "ok", analysis)
             report.save()
             names, sheets, extras = read_xlsx(tmp / "out.xlsx")
-            self.assertEqual(names, ["Endpoints", "Broken paths", "Call chain", "Repos"])
-            self.assertEqual(extras["Endpoints"]["header"], cu.ENDPOINT_COLUMNS)
+            self.assertEqual(names, ["Endpoints", "Broken paths"])
+            self.assertEqual(extras["Endpoints"]["header"],
+                             ["Project Name / Repo name", "File", "Class", "Function", "HTTP method", "URL",
+                              "Request body", "Response"])
             self.assertEqual(extras["Broken paths"]["header"], cu.BROKEN_COLUMNS)
-            self.assertEqual(extras["Call chain"]["header"], cu.CHAIN_COLUMNS)
+            self.assertEqual(len(sheets["Endpoints"]), len(analysis.endpoints))
             self.assertEqual(len(sheets["Broken paths"]), len(analysis.broken))
-            health = [r for r in sheets["Endpoints"] if r["File"].endswith("HealthController.java")]
-            self.assertEqual(health[0]["Note"], "no URL mappings found")
-            tree = [r["Call tree"] for r in sheets["Call chain"] if r["Endpoint function"] == "UserController.delete"]
-            self.assertEqual(tree, ["-> UserServiceImpl.delete", "    -> UserRepository.deleteById",
-                                    "    -> BaseService.audit", "        -> AuditLog.write"])
-            self.assertEqual(sheets["Repos"][0]["Broken paths"], len(analysis.broken))
+            create = next(r for r in sheets["Endpoints"] if r["Function"] == "create")
+            self.assertEqual(create, {"Project Name / Repo name": "PAY/api", "File": "UserController.java",
+                                      "Class": "UserController", "Function": "create", "HTTP method": "POST",
+                                      "URL": "/api/v1/users", "Request body": "CreateUserRequest",
+                                      "Response": "ResponseEntity<UserResponse>"})
+            self.assertTrue(all("/" not in r["File"] for r in sheets["Endpoints"]), "file name only, no folders")
+            self.assertFalse(any(r["File"] == "HealthController.java" for r in sheets["Endpoints"]),
+                             "a controller without URL mappings gets no row")
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def test_call_chain_not_run_by_default(self):
+        tmp = Path(tempfile.mkdtemp(prefix="cu-nochain"))
+        try:
+            analysis = cu.analyze_repository(write_sample(tmp / "repo"), "Controller")
+            self.assertEqual(analysis.chains, [])
+            self.assertEqual(len(analysis.endpoints), 23)
         finally:
             shutil.rmtree(tmp, ignore_errors=True)
 
@@ -804,7 +816,7 @@ class EndToEndTests(unittest.TestCase):
         cls.bb.add_repo("proj2/solo", files=SAMPLE)
         cls.bb.lists["PROJ1"] = ["alpha", "beta", "empty", "docs", "slow"]
         cls.saved = {k: getattr(cu, k) for k in ("BITBUCKET_URL", "BITBUCKET_TOKEN", "BASE_DIR", "PROJECT_REPOS",
-                                                   "OUTPUT_FILE", "FETCH_TIMEOUT", "CALL_DEPTH", "BRANCH")}
+                                                   "OUTPUT_FILE", "FETCH_TIMEOUT", "BRANCH")}
 
     @classmethod
     def tearDownClass(cls):
@@ -817,7 +829,7 @@ class EndToEndTests(unittest.TestCase):
         cu.BITBUCKET_URL = f"http://127.0.0.1:{self.bb.port}/"
         cu.BASE_DIR = str(self.tmp / "work")
         cu.OUTPUT_FILE = str(self.tmp / "out" / "api_endpoints.xlsx")
-        cu.FETCH_TIMEOUT, cu.CALL_DEPTH, cu.BRANCH = 3, 6, "master"
+        cu.FETCH_TIMEOUT, cu.BRANCH = 3, "master"
         for k, v in settings.items():
             setattr(cu, k, v)
 
@@ -839,8 +851,6 @@ class EndToEndTests(unittest.TestCase):
         self.assertIn("is not", self.run_main()[1])
         self.configure(BITBUCKET_TOKEN=TOKEN1, PROJECT_REPOS=["PROJ1"], OUTPUT_FILE="report.csv")
         self.assertIn("must end with .xlsx", self.run_main()[1])
-        self.configure(BITBUCKET_TOKEN=TOKEN1, PROJECT_REPOS=["PROJ1"], CALL_DEPTH=0)
-        self.assertIn("CALL_DEPTH", self.run_main()[1])
 
     def test_full_run(self):
         work = self.tmp / "work" / "_work"
@@ -871,31 +881,33 @@ class EndToEndTests(unittest.TestCase):
         self.assertNotIn(TOKEN2.encode(), raw)
 
         names, sheets, _ = read_xlsx(xlsx)
-        self.assertEqual(names, ["Endpoints", "Broken paths", "Call chain", "Repos"])
-        repos = {(r["Project"], r["Repo"]): r for r in sheets["Repos"]}
-        self.assertEqual(repos[("PROJ1", "alpha")]["Status"], "SUCCESS")
-        self.assertEqual(repos[("PROJ1", "alpha")]["URLs"], 23)
-        self.assertEqual(repos[("PROJ1", "alpha")]["Broken paths"], 9)
-        self.assertEqual(repos[("PROJ2", "solo")]["Status"], "SUCCESS")
-        self.assertTrue(repos[("PROJ1", "beta")]["Note"].startswith("branch master not found"))
-        self.assertEqual(repos[("PROJ1", "beta")]["Status"], "SKIPPED")
-        self.assertEqual(repos[("PROJ1", "empty")]["Status"], "SKIPPED")
-        self.assertEqual(repos[("PROJ1", "docs")]["Note"], "no *Controller.java files found")
-        self.assertIn("FETCH_TIMEOUT", repos[("PROJ1", "slow")]["Note"])
-        self.assertIn("does not exist", repos[("NOPE", "")]["Note"])
-        self.assertIn("redirect not followed", repos[("REDIR", "")]["Note"])
+        self.assertEqual(names, ["Endpoints", "Broken paths"])
 
-        alpha = [r for r in sheets["Endpoints"] if r["Repo"] == "alpha" and r["URL"]]
-        self.assertEqual(len(alpha), 23)
-        transfer = next(r for r in alpha if r["Function"] == "transfer")
-        self.assertEqual((transfer["HTTP method"], transfer["URL"], transfer["Request body"],
-                          transfer["Response"], transfer["Line"]),
-                         ("POST", "/accounts/{accountId}/transfers", "TransferRequest", "Mono<TransferResponse>", 16))
-        chain = [r for r in sheets["Call chain"] if r["Repo"] == "solo" and r["Endpoint function"] ==
-                 "UserController.create"]
-        self.assertEqual(len(chain), 14)
-        self.assertEqual(chain[0]["Endpoints"], "POST /api/v1/users")
+        # Repo results are in the summary printed at the end
+        summary = out[out.index("Success:"):]
+        self.assertIn("Success: 3   Skipped: 2   Failed: 3", summary)
+        self.assertIn("SKIPPED  PROJ1/beta: branch master not found", summary)
+        self.assertIn("SKIPPED  PROJ1/empty", summary)
+        self.assertIn("FAILED  PROJ1/slow", summary)
+        self.assertIn("FETCH_TIMEOUT", summary)
+        self.assertIn("FAILED  NOPE: HTTP 404", summary)
+        self.assertIn("Project NOPE does not exist", summary)
+        self.assertIn("redirect not followed", summary)
+        self.assertIn("SUCCESS: no *Controller.java files found", out)  # PROJ1/docs
 
+        by_repo = {}
+        for r in sheets["Endpoints"]:
+            by_repo.setdefault(r["Project Name / Repo name"], []).append(r)
+        self.assertEqual(sorted(by_repo), ["PROJ1/alpha", "PROJ2/solo"])
+        self.assertEqual(len(by_repo["PROJ1/alpha"]), 23)
+        self.assertEqual(len(by_repo["PROJ2/solo"]), 23)
+        transfer = next(r for r in by_repo["PROJ1/alpha"] if r["Function"] == "transfer")
+        self.assertEqual(transfer, {"Project Name / Repo name": "PROJ1/alpha", "File": "AccountController.java",
+                                    "Class": "AccountController", "Function": "transfer", "HTTP method": "POST",
+                                    "URL": "/accounts/{accountId}/transfers", "Request body": "TransferRequest",
+                                    "Response": "Mono<TransferResponse>"})
+        broken = [r for r in sheets["Broken paths"] if (r["Project"], r["Repo"]) == ("PROJ1", "alpha")]
+        self.assertEqual(len(broken), 9)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

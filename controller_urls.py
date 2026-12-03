@@ -1,19 +1,20 @@
 #!/usr/bin/env python3
 """
 controller_urls.py - lists the API endpoints of the Java controllers in Bitbucket Server
-repositories, follows what each endpoint's code calls, and flags broken paths.
+repositories and flags broken paths.
 
 For each repository, one at a time:
   1. git init, git remote add origin <url>, git fetch the BRANCH (latest commit only)
   2. check out the files and delete .git
   3. find every .java file whose name ends with CONTROLLER_SUFFIX
-  4. list each API URL with its HTTP method, function, request and response
-  5. follow the call chain of each endpoint function through the repo's code
-  6. check the URLs for broken paths
-  7. delete the repository folder
+  4. list each API URL with its HTTP method, function, request body and response
+  5. check the URLs for broken paths
+  6. delete the repository folder
 
-The results go into one Excel workbook (OUTPUT_FILE) with four tabs:
-  Endpoints, Broken paths, Call chain, Repos
+The results go into one Excel workbook (OUTPUT_FILE) with two tabs: Endpoints, Broken paths.
+Skipped and failed repositories are listed in the summary printed at the end of the run.
+(The code that follows each endpoint's call chain is kept in this file for later use, but is
+not run and not in the report for now.)
 
 Requirements: Python 3.9+, Git 2.31+. Standard library only.
 Run:  python controller_urls.py
@@ -43,10 +44,6 @@ BRANCH = "master"
 
 # Java files whose name (without .java) ends with this are analyzed.
 CONTROLLER_SUFFIX = "Controller"
-
-# How many levels of calls to follow from each endpoint function
-# (1 = only the calls made directly in the endpoint function).
-CALL_DEPTH = 6
 
 # The Excel report. A relative path is written in the current folder.
 OUTPUT_FILE = "api_endpoints.xlsx"
@@ -127,7 +124,6 @@ class Config:
     entries: List[RepoEntry]
     branch: str
     suffix: str
-    call_depth: int
     output_file: Path
     timeout: Optional[float]
 
@@ -191,15 +187,13 @@ def load_config() -> Config:
     suffix = str(CONTROLLER_SUFFIX or "").strip()
     if not suffix:
         raise ConfigError("CONTROLLER_SUFFIX is empty")
-    if not isinstance(CALL_DEPTH, int) or isinstance(CALL_DEPTH, bool) or not 1 <= CALL_DEPTH <= 50:
-        raise ConfigError("CALL_DEPTH must be a whole number from 1 to 50")
     if FETCH_TIMEOUT is not None and (not isinstance(FETCH_TIMEOUT, (int, float)) or FETCH_TIMEOUT <= 0):
         raise ConfigError("FETCH_TIMEOUT must be a number of seconds, or None")
     output = str(OUTPUT_FILE or "").strip()
     if not output.lower().endswith(".xlsx"):
         raise ConfigError("OUTPUT_FILE must end with .xlsx")
 
-    cfg = Config(url, tokens, Path(base).resolve(), entries, branch, suffix, CALL_DEPTH,
+    cfg = Config(url, tokens, Path(base).resolve(), entries, branch, suffix,
                  Path(output).resolve(), FETCH_TIMEOUT)
     for entry in entries:
         cfg.token_for(entry.project)  # every project must have a token
@@ -1190,7 +1184,7 @@ def call_chain(index: RepoIndex, root: MethodInfo, max_depth: int) -> List[Chain
             if follow and id(call.target) in path:
                 note, follow = _join(note, "calls back into itself; not followed again"), False
             elif follow and depth >= max_depth and index.calls_of(call.target):
-                note, follow = _join(note, "deeper calls not followed (CALL_DEPTH)"), False
+                note, follow = _join(note, "deeper calls not followed (call depth limit)"), False
             rows.append(ChainRow(depth, mi.label, call.label, call.kind, mi.cls.jf.rel_path, call.line,
                                  call.target.location if call.target else "", note))
             if follow and not walk(call.target, depth + 1, path | {id(call.target)}):
@@ -1640,7 +1634,9 @@ class RepoAnalysis:
     chains: List[Tuple[MethodInfo, List[Endpoint], List[ChainRow]]]
 
 
-def analyze_repository(root: Path, suffix: str, call_depth: int) -> RepoAnalysis:
+def analyze_repository(root: Path, suffix: str, call_depth: Optional[int] = None) -> RepoAnalysis:
+    """call_depth: follow each endpoint's call chain this many levels deep. None = don't follow it:
+    the call chain is not in the report for now, but the code is kept for later use."""
     files: List[JavaFile] = []
     for dirpath, dirnames, filenames in os.walk(root):  # does not follow symlinked folders
         dirnames[:] = sorted(d for d in dirnames if d != ".git")
@@ -1654,7 +1650,7 @@ def analyze_repository(root: Path, suffix: str, call_depth: int) -> RepoAnalysis
     consts = ConstantTable()
     for jf in files:
         consts.add_file(jf)  # constants come from every class in the repo
-    index = RepoIndex(files)
+    index = RepoIndex(files) if call_depth else None
 
     controllers = sorted((jf for jf in files if Path(jf.rel_path).stem.endswith(suffix)),
                          key=lambda jf: jf.rel_path.lower())
@@ -1665,7 +1661,7 @@ def analyze_repository(root: Path, suffix: str, call_depth: int) -> RepoAnalysis
     chains = []
     by_method: Dict[int, List[Endpoint]] = {}
     for e in endpoints:
-        if e.method is not None:
+        if index is not None and e.method is not None:
             if id(e.method) not in by_method:
                 by_method[id(e.method)] = []
                 rows = call_chain(index, e.method, call_depth)
@@ -1819,13 +1815,10 @@ _STYLES = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
            '</styleSheet>')
 
 
-ENDPOINT_COLUMNS = ["Project", "Repo", "File", "Line", "Class", "Function", "HTTP method", "URL",
-                    "Request body", "Request params", "Response", "Calls (whole chain)", "Note"]
+ENDPOINT_COLUMNS = ["Project Name / Repo name", "File", "Class", "Function", "HTTP method", "URL",
+                    "Request body", "Response"]
 BROKEN_COLUMNS = ["Project", "Repo", "Problem", "Details", "File", "Line", "Class", "Function",
                   "HTTP method", "URL"]
-CHAIN_COLUMNS = ["Project", "Repo", "Endpoint function", "Endpoints", "Depth", "Call tree", "Caller",
-                 "Calls", "Kind", "File", "Line", "Defined in", "Note"]
-REPO_COLUMNS = ["Project", "Repo", "Status", "Controller files", "URLs", "Broken paths", "Note"]
 
 
 class Report:
@@ -1833,13 +1826,9 @@ class Report:
     def __init__(self, path: Path):
         self.path = path
         self.book = Workbook()
-        self.endpoints = self.book.add_sheet("Endpoints", ENDPOINT_COLUMNS,
-                                             [10, 18, 45, 6, 24, 22, 10, 45, 24, 40, 30, 60, 30])
+        self.endpoints = self.book.add_sheet("Endpoints", ENDPOINT_COLUMNS, [28, 32, 26, 24, 12, 50, 30, 34])
         self.broken = self.book.add_sheet("Broken paths", BROKEN_COLUMNS,
                                           [10, 18, 22, 60, 45, 6, 24, 22, 10, 45])
-        self.chain = self.book.add_sheet("Call chain", CHAIN_COLUMNS,
-                                         [10, 18, 30, 40, 6, 50, 30, 30, 15, 45, 6, 50, 35])
-        self.repos = self.book.add_sheet("Repos", REPO_COLUMNS, [10, 25, 10, 15, 8, 12, 70])
 
     def check_writable(self) -> None:
         try:
@@ -1852,32 +1841,13 @@ class Report:
             raise ConfigError(f"cannot write {self.path}: close it if it is open in Excel") from None
 
     def add_analysis(self, project: str, repo: str, a: RepoAnalysis) -> None:
-        with_urls = {e.file for e in a.endpoints}
         for e in a.endpoints:
-            self.endpoints.append([project, repo, e.file, e.line, e.class_name, e.function, e.http_method, e.url,
-                                   e.request_body, e.request_params, e.response, e.calls, e.note])
-        for rel in a.controllers:
-            if rel not in with_urls:
-                self.endpoints.append([project, repo, rel, "", Path(rel).stem, "", "", "", "", "", "", "",
-                                       "no URL mappings found"])
+            self.endpoints.append([f"{project}/{repo}", Path(e.file).name, e.class_name, e.function,
+                                   e.http_method, e.url, e.request_body, e.response])
         for b in a.broken:
             e = b.endpoint
             self.broken.append([project, repo, b.problem, b.details, e.file, e.line, e.class_name, e.function,
                                 e.http_method, e.url])
-        for method, eps, rows in a.chains:
-            urls = ", ".join(dict.fromkeys(f"{e.http_method} {e.url}" for e in eps))
-            if not rows:
-                self.chain.append([project, repo, method.label, urls, 0, "(no calls to repo code or "
-                                   "dependencies)", method.label, "", "", method.cls.jf.rel_path, method.line,
-                                   "", ""])
-            for r in rows:
-                tree = ("    " * (r.depth - 1) + "-> " + r.callee) if r.callee else ""
-                self.chain.append([project, repo, method.label, urls, r.depth or "", tree, r.caller, r.callee,
-                                   r.kind, r.file, r.line or "", r.defined_in, r.note])
-
-    def add_repo(self, project: str, repo: str, status: str, note: str, a: Optional[RepoAnalysis] = None) -> None:
-        self.repos.append([project, repo, status, len(a.controllers) if a else "", len(a.endpoints) if a else "",
-                           len(a.broken) if a else "", mask(note)])
 
     def save(self) -> Path:
         try:
@@ -1909,23 +1879,20 @@ def process_repo(cfg: Config, project: str, repo: str, report: Report) -> Tuple[
         if code != 0:
             if "couldn't find remote ref" in out:
                 note = f"branch {cfg.branch} not found (or the repository is empty)"
-                report.add_repo(project, repo, "SKIPPED", note)
                 return "SKIPPED", note
             raise GitError("git fetch failed: " + _last_lines(out))
         git_checked(["checkout", "-q", "FETCH_HEAD"], work, env, cfg.timeout)
         _delete_with_retries(work / ".git")  # only the files are needed from here on
 
-        analysis = analyze_repository(work, cfg.suffix, cfg.call_depth)
+        analysis = analyze_repository(work, cfg.suffix)
         report.add_analysis(project, repo, analysis)
         note = (f"{len(analysis.controllers)} controller files, {len(analysis.endpoints)} URLs, "
                 f"{len(analysis.broken)} broken paths")
         if not analysis.controllers:
             note = f"no *{cfg.suffix}.java files found"
-        report.add_repo(project, repo, "SUCCESS", note, analysis)
         return "SUCCESS", note
     except Exception as e:  # one bad repo (git error, unreadable code) must not stop the run
         note = mask(str(e) if isinstance(e, (GitError, OSError)) else f"analysis error: {type(e).__name__}: {e}")
-        report.add_repo(project, repo, "FAILED", note)
         return "FAILED", note
     finally:
         remove_work_folder(folder)
@@ -1951,7 +1918,6 @@ def main() -> int:
         clean_work_root(cfg)
         repos, project_errors = resolve_repos(cfg)
         for project, error in project_errors:
-            report.add_repo(project, "", "FAILED", "could not list repositories: " + error)
             results.append((project, "FAILED", error))
         for i, (project, repo) in enumerate(repos, 1):
             log(f"({i}/{len(repos)}) {project}/{repo}")
