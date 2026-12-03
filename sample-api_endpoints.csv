@@ -1,0 +1,53 @@
+﻿project,repo,file,line,class,function,http_method,url,request_body,request_params,response,note
+NOPE,,,,,,,,,,,FAILED: could not list repositories: HTTP 404 from http://127.0.0.1:34075/rest/api/1.0/projects/NOPE/repos?limit=100&start=0: Project NOPE does not exist.
+REDIR,,,,,,,,,,,FAILED: could not list repositories: HTTP 302 from http://127.0.0.1:34075/rest/api/1.0/projects/REDIR/repos?limit=100&start=0: redirect not followed - check BITBUCKET_URL
+PROJ1,alpha,src/main/java/com/acme/api/AccountController.java,7,AccountController,search,GET,/accounts,,"q: String (query, optional); page: int (query); X-Tenant-Id: String (header)",ResponseEntity<Page<AccountResponse>>,
+PROJ1,alpha,src/main/java/com/acme/api/AccountController.java,16,AccountController,transfer,POST,/accounts/{accountId}/transfers,TransferRequest,accountId: String (path),Mono<TransferResponse>,
+PROJ1,alpha,src/main/java/com/acme/api/AccountController.java,23,AccountController,upload,POST,/accounts/upload,,file: MultipartFile (part); meta: Meta (part),void,
+PROJ1,alpha,src/main/java/com/acme/api/AccountController.java,26,AccountController,generic,GET,/accounts/generic,"Map<String, List<Long>>",,"List<Map<String, T>>",
+PROJ1,alpha,src/main/java/com/acme/api/AccountController.java,31,AccountController,delete,DELETE,/accounts/{id},,id: Long (path),void,
+PROJ1,alpha,src/main/java/com/acme/api/OrderController.java,8,OrderController,orders,GET,/shop/orders,,,String,
+PROJ1,alpha,src/main/java/com/acme/api/OrderController.java,11,OrderController,addItem,POST,/shop/orders/{orderId}/items,,,void,
+PROJ1,alpha,src/main/java/com/acme/api/ReportRecordController.java,8,ReportRecordController,rows,GET,/reports/daily,,,List<Row>,
+PROJ1,alpha,src/main/java/com/acme/api/ReportRecordController.java,8,ReportRecordController,rows,GET,/reports/weekly,,,List<Row>,
+PROJ1,alpha,src/main/java/com/acme/api/ReportRecordController.java,15,ReportRecordController,one,GET,/reports/{id},,,Row,
+PROJ1,alpha,src/main/java/com/acme/api/UserController.java,16,UserController,list,GET,/api/v1/users,,,List<User>,
+PROJ1,alpha,src/main/java/com/acme/api/UserController.java,19,UserController,get,GET,/api/v1/users/{id},,id: Long (path),User,
+PROJ1,alpha,src/main/java/com/acme/api/UserController.java,27,UserController,create,POST,/api/v1/users,User,,"ResponseEntity<Map<String, Object>>",
+PROJ1,alpha,src/main/java/com/acme/api/UserController.java,32,UserController,update,PUT,/api/v1/users/{id},,,User,
+PROJ1,alpha,src/main/java/com/acme/api/UserController.java,32,UserController,update,PATCH,/api/v1/users/{id},,,User,
+PROJ1,alpha,src/main/java/com/acme/api/UserController.java,32,UserController,update,PUT,/api/v1/users/by-email/{email},,,User,
+PROJ1,alpha,src/main/java/com/acme/api/UserController.java,32,UserController,update,PATCH,/api/v1/users/by-email/{email},,,User,
+PROJ1,alpha,src/main/java/com/acme/api/UserController.java,35,UserController,logout,DELETE,/api/v1/users/{id}/sessions,,,void,
+PROJ1,alpha,src/main/java/com/acme/api/UserController.java,38,UserController,export,GET,/api/v1/users,,,String,
+PROJ1,alpha,src/main/java/com/acme/api/UserController.java,41,UserController,unknown,GET,/api/v1/users/{SomeUnknownClass.MISSING}/x,,,void,constant not found: SomeUnknownClass.MISSING
+PROJ1,alpha,src/main/java/com/acme/api/UserController.java,45,Nested,n,GET,/nested-should-not-get-user-prefix,,,void,
+PROJ1,alpha,src/main/java/com/acme/api/BaseController.java,,BaseController,,,,,,,no URL mappings found
+PROJ1,alpha,src/main/java/com/acme/api/HealthController.java,,HealthController,,,,,,,no URL mappings found
+PROJ1,beta,,,,,,,,,,SKIPPED: branch master not found (or the repository is empty)
+PROJ1,docs,,,,,,,,,,no *Controller.java files found
+PROJ1,empty,,,,,,,,,,SKIPPED: branch master not found (or the repository is empty)
+PROJ1,slow,,,,,,,,,,FAILED: git fetch took longer than 3 seconds (FETCH_TIMEOUT)
+PROJ2,solo,src/main/java/com/acme/api/AccountController.java,7,AccountController,search,GET,/accounts,,"q: String (query, optional); page: int (query); X-Tenant-Id: String (header)",ResponseEntity<Page<AccountResponse>>,
+PROJ2,solo,src/main/java/com/acme/api/AccountController.java,16,AccountController,transfer,POST,/accounts/{accountId}/transfers,TransferRequest,accountId: String (path),Mono<TransferResponse>,
+PROJ2,solo,src/main/java/com/acme/api/AccountController.java,23,AccountController,upload,POST,/accounts/upload,,file: MultipartFile (part); meta: Meta (part),void,
+PROJ2,solo,src/main/java/com/acme/api/AccountController.java,26,AccountController,generic,GET,/accounts/generic,"Map<String, List<Long>>",,"List<Map<String, T>>",
+PROJ2,solo,src/main/java/com/acme/api/AccountController.java,31,AccountController,delete,DELETE,/accounts/{id},,id: Long (path),void,
+PROJ2,solo,src/main/java/com/acme/api/OrderController.java,8,OrderController,orders,GET,/shop/orders,,,String,
+PROJ2,solo,src/main/java/com/acme/api/OrderController.java,11,OrderController,addItem,POST,/shop/orders/{orderId}/items,,,void,
+PROJ2,solo,src/main/java/com/acme/api/ReportRecordController.java,8,ReportRecordController,rows,GET,/reports/daily,,,List<Row>,
+PROJ2,solo,src/main/java/com/acme/api/ReportRecordController.java,8,ReportRecordController,rows,GET,/reports/weekly,,,List<Row>,
+PROJ2,solo,src/main/java/com/acme/api/ReportRecordController.java,15,ReportRecordController,one,GET,/reports/{id},,,Row,
+PROJ2,solo,src/main/java/com/acme/api/UserController.java,16,UserController,list,GET,/api/v1/users,,,List<User>,
+PROJ2,solo,src/main/java/com/acme/api/UserController.java,19,UserController,get,GET,/api/v1/users/{id},,id: Long (path),User,
+PROJ2,solo,src/main/java/com/acme/api/UserController.java,27,UserController,create,POST,/api/v1/users,User,,"ResponseEntity<Map<String, Object>>",
+PROJ2,solo,src/main/java/com/acme/api/UserController.java,32,UserController,update,PUT,/api/v1/users/{id},,,User,
+PROJ2,solo,src/main/java/com/acme/api/UserController.java,32,UserController,update,PATCH,/api/v1/users/{id},,,User,
+PROJ2,solo,src/main/java/com/acme/api/UserController.java,32,UserController,update,PUT,/api/v1/users/by-email/{email},,,User,
+PROJ2,solo,src/main/java/com/acme/api/UserController.java,32,UserController,update,PATCH,/api/v1/users/by-email/{email},,,User,
+PROJ2,solo,src/main/java/com/acme/api/UserController.java,35,UserController,logout,DELETE,/api/v1/users/{id}/sessions,,,void,
+PROJ2,solo,src/main/java/com/acme/api/UserController.java,38,UserController,export,GET,/api/v1/users,,,String,
+PROJ2,solo,src/main/java/com/acme/api/UserController.java,41,UserController,unknown,GET,/api/v1/users/{SomeUnknownClass.MISSING}/x,,,void,constant not found: SomeUnknownClass.MISSING
+PROJ2,solo,src/main/java/com/acme/api/UserController.java,45,Nested,n,GET,/nested-should-not-get-user-prefix,,,void,
+PROJ2,solo,src/main/java/com/acme/api/BaseController.java,,BaseController,,,,,,,no URL mappings found
+PROJ2,solo,src/main/java/com/acme/api/HealthController.java,,HealthController,,,,,,,no URL mappings found
